@@ -39,7 +39,7 @@
  * still zero the moment this ships and starts moving when a supervisor uses it.
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
 
 import { SessionExpiredError, type ApiClient } from "../api/client";
@@ -64,6 +64,7 @@ import {
   type IncidentDetailResponse,
   type IncidentSummaryText,
   type IncidentTransitionRow,
+  type MainInputSource,
   type RunCodeCount,
   type RunCondition,
 } from "./api";
@@ -260,6 +261,20 @@ export function IncidentScreen({ api }: { api: ApiClient }) {
                   <code className="incident-code">{incident.job}</code>
                   <p className="empty-sub">
                     The job that failed. Its failures are one incident until you give a verdict on it.
+                  </p>
+                </dd>
+              </>
+            )}
+            {incident.mainInputSource && (
+              <>
+                <dt>Main input source</dt>
+                <dd>
+                  {sourceLabel(incident.mainInputSource)}
+                  <p className="empty-sub">
+                    The client, org and object type the run's main input was registered under. Its object
+                    type is the domain key of that registration, not the file object type the Incidents list
+                    shows, which is read from the file's staging record. Each source of a process is a run
+                    condition of its own.
                   </p>
                 </dd>
               </>
@@ -758,6 +773,41 @@ function RunCodes({ codes }: { codes: RunCodeCount[] }) {
  * on. Each run links to its session's incidents, and, for per-record failures,
  * to its Process Errors rows.
  */
+/**
+ * A main input source as the page shows it: its org and object type, and its
+ * client. A part the registration left empty is left out rather than shown as
+ * a blank (an input registered with no org reads "object type … of client …").
+ */
+function sourceLabel(src: MainInputSource) {
+  const named: ReactNode[] = [];
+  if (src.org !== "") named.push(<>org <code>{src.org}</code></>);
+  if (src.objectType !== "") named.push(<>object type <code>{src.objectType}</code></>);
+  return (
+    <>
+      {named.map((part, i) => (
+        <Fragment key={i}>
+          {i > 0 && ", "}
+          {part}
+        </Fragment>
+      ))}
+      {src.client !== "" && (
+        <>
+          {named.length > 0 ? " of " : ""}client <code>{src.client}</code>
+        </>
+      )}
+    </>
+  );
+}
+
+/**
+ * A hypothesis's confidence for display, to two decimals. It is a ratio of
+ * evidence counts (the basis beside it), so a third reads 0.33 and not
+ * 0.3333333333333333; the stored value is unchanged.
+ */
+function confidenceLabel(confidence: number): string {
+  return Number.isFinite(confidence) ? confidence.toFixed(2) : String(confidence);
+}
+
 function RunConditionSection({
   condition: c,
   incidentSessionId,
@@ -773,6 +823,7 @@ function RunConditionSection({
       <h3>Run condition</h3>
       <p>
         Process <code>{c.process}</code> for client <code>{c.client}</code>
+        {c.source && <>, main input source {sourceLabel(c.source)}</>}
         {coded && (
           <>
             , error code <code className="incident-code">{c.errorCode}</code>
@@ -935,7 +986,7 @@ function Hypothesis({ h, incidentLocus }: { h: HypothesisRow; incidentLocus: str
     <li>
       <span className="hypothesis-head">
         <strong>#{h.rank}</strong> {h.cause}
-        <span className="pill">confidence {h.confidence}</span>
+        <span className="pill">confidence {confidenceLabel(h.confidence)}</span>
         {h.causeCategory === "" ? (
           <em className="unclaimed">no class named</em>
         ) : (

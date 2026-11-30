@@ -77,11 +77,10 @@ what it wrote.
 |---|---|---|
 | `pending` | waiting for a free place under the installation's limit | none yet |
 | `submitted` | started, and running | none yet |
-| `completed` | finished without errors | registered |
-| `errors` | finished, but the rules raised errors for some members; the *Process Errors* screen lists them | registered |
-| `recovered` | a worker failed, and the run still went on to the end; check its output before relying on it | registered |
-| `interrupted` | stopped part way | not registered: it is partial |
-| `failed` | stopped by an error it could not recover from | not registered |
+| `completed` | finished; the rules may have raised errors for some members, which the *Process Errors* screen lists | registered |
+| `errors` | finished, but the rules raised errors for some members; recorded only by releases before 3.1.0, and such a run is `completed` now | registered |
+| `recovered` | a worker failed, and its step was run again and succeeded; recorded only by releases from before July 2024, and a run with a failed worker is `failed` now | registered |
+| `failed` | stopped by an error, a worker that failed among them, or by its time limit | not registered |
 | `timed_out` | stayed *submitted* longer than the installation allows | not registered |
 
 *Registered* means its tables were added to the input registry, so pipelines that read them can use
@@ -120,6 +119,16 @@ until the session itself ages out. The *Session Registry* tab shows when, under 
 At*. Pipelines do not read those rows, but a report run again on such a session, or a look at its
 rows, finds none. See
 [Purge Data Lambda](/docs/install/reference/stack-components/#purge-data-lambda-optional).
+
+A deletion keeps the session's **registrations**, marked deleted, while a run that read them, live
+or on the *Archived Pipelines* tab, refers to them: an archived run still names its input's source,
+and the scheduled purge deletes a marked registration once no run refers to it. A marked
+registration is not shown on the *Data Registry* tab and no pipeline can start from it.
+
+A deletion also keeps one thing of a file the session registered first: the feed, the file key and when it
+first arrived, so that the feed checks keep reading a later registration of the same file as
+re-processing rather than as a new delivery (see
+[Feed content checks](/docs/user/concepts/feed-content-checks/#what-counts-as-a-delivery-and-how-re-processing-is-reported)).
 
 The detection checks' findings on a session, and shadow triage's verdicts on its runs, go with it.
 Its incidents do not, at once: an incident stands for every delivery or run of its condition, so it

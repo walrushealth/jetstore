@@ -319,16 +319,22 @@ describe("the incident list's pages, client and span", () => {
     expect(sent[sent.length - 1]).toMatchObject({ limit: 200, offset: 0 });
   });
 
-  it("sends the shell's client and shows each row's client, object type and span", async () => {
+  it("sends the shell's client and shows each row's client, file object type and span", async () => {
     setSelectedClient("client_a");
     const { api, sent } = await clientWith({ list_incidents: pageOf });
     const { container } = renderAt(api, "/incidents");
     await screen.findByRole("link", { name: "inc_0" });
     expect(sent.every((r) => r["client"] === "client_a")).toBe(true);
     const headers = [...container.querySelectorAll("thead th")].map((th) => th.textContent);
-    for (const h of ["Client", "Object type", "First seen", "Last seen", "Count"]) {
+    for (const h of ["Client", "File object type", "First seen", "Last seen", "Count"]) {
       expect(headers).toContain(h);
     }
+    // The heading names the file's object type and says where it comes from, so
+    // it is not read as the domain key the incident's page names as its source.
+    expect(headers).not.toContain("Object type");
+    const heading = screen.getByRole("columnheader", { name: "File object type" });
+    expect(heading.getAttribute("title")).toContain("staging record");
+    expect(heading.getAttribute("title")).toContain("Not the domain key");
     const row = screen.getByRole("link", { name: "inc_0" }).closest("tr")!;
     const cells = [...row.querySelectorAll("td")].map((td) => td.textContent);
     expect(cells).toEqual(
@@ -430,6 +436,21 @@ describe("one incident", () => {
     expect(screen.getAllByText("contradicted more than supported").length).toBe(1);
   });
 
+  // The confidence is a ratio of evidence counts, so a third arrives as
+  // 0.3333333333333333; the page shows it to two decimals.
+  it("shows a hypothesis's confidence to two decimals", async () => {
+    const thirds = {
+      ...detail,
+      hypotheses: detail.hypotheses.map((h, i) => ({ ...h, confidence: i === 0 ? 1 / 3 : 1 / 6 })),
+    };
+    const { api } = await clientWith({ get_incident: { body: { ...disclosed, incident: thirds } } });
+    renderAt(api, "/incidents/inc_1");
+    await screen.findByRole("heading", { name: "inc_1" });
+    expect(screen.getByText("confidence 0.33")).toBeTruthy();
+    expect(screen.getByText("confidence 0.17")).toBeTruthy();
+    expect(screen.queryByText(/0\.3333/)).toBeNull();
+  });
+
   // **A response carrying no `permittedTransitions` renders read-only**, which is
   // this screen's behaviour against a server predating the verdict control and is why the
   // fields are optional on the wire. It was the whole screen until 2026-09-05;
@@ -519,9 +540,9 @@ describe("one incident", () => {
 });
 
 /**
- * Criterion 50's fourth clause: *over an incident **triage** wrote*.
+ * The screens must work *over an incident **triage** wrote*.
  *
- * **Every fixture above this line is hand-written, and that is what the clause
+ * **Every fixture above this line is hand-written, and that is what the requirement
  * objects to.** A fixture its author agreed with by construction is a familiar
  * shape arriving at the wire: the stub is shaped like the caller, so it passes
  * whatever the caller does. `triagedRow` even carries `severity: "high"`, which
@@ -539,8 +560,8 @@ describe("one incident", () => {
  *
  * **What it does not establish**: no browser has rendered this and no live
  * apiserver has served it. The distance between *the component renders under
- * jsdom* and *an operator read it* is the one criterion 31 spent two phases
- * crossing, and nothing here shortens it.
+ * jsdom* and *an operator read it* is a real one, and nothing here
+ * shortens it.
  */
 describe("an incident triage actually wrote", () => {
   // The verdict control over the golden payload. **This is the one
@@ -592,7 +613,7 @@ describe("an incident triage actually wrote", () => {
     expect(written.severity).toBe("info");
   });
 
-  // Criterion 45's last clause, on the screen. jetsapi.hypothesis has no basis
+  // The ranking's basis, on the screen. jetsapi.hypothesis has no basis
   // column and no locus column, so the ranker's account of what it considered
   // and dropped rides the `triaged -> diagnosed` transition. Without this
   // section the reasoning reaches the database and stops there.
@@ -1289,5 +1310,75 @@ describe("a job's failure", () => {
     expect((await screen.findByText("Job")).nextElementSibling!.textContent).toContain("purge_data");
     expect(screen.getAllByText("Job failed").length).toBeGreaterThan(0);
     expect(screen.getByText(/could not reach the database/)).toBeTruthy();
+  });
+});
+
+describe("a run incident's main input source", () => {
+  it("names the source on its page and in its run condition", async () => {
+    const source = { client: "client2", org: "vendor_a", objectType: "claims" };
+    const { api } = await clientWith({
+      get_incident: {
+        body: {
+          ...disclosed,
+          incident: {
+            ...detail,
+            locus: "main_input_empty",
+            mainInputSource: source,
+            hypotheses: [],
+            runCondition: {
+              client: "client2",
+              process: "loader",
+              locus: "main_input_empty",
+              source,
+              firstSeen: "2026-11-22T03:00:00Z",
+              lastSeen: "2026-11-24T03:00:00Z",
+              runsHeld: 3,
+              conditionRuns: 3,
+              ownRunHeld: true,
+              open: true,
+              endedBy: "",
+              runs: [],
+            },
+          },
+        },
+      },
+    });
+    renderAt(api, `/incidents/${detail.incidentId}`);
+    const dd = (await screen.findByText("Main input source")).nextElementSibling!;
+    expect(dd.textContent).toContain("vendor_a");
+    expect(dd.textContent).toContain("claims");
+    // The page says its object type is the registration's domain key, not the
+    // file object type the list shows.
+    expect(dd.textContent).toContain("domain key of that registration");
+    expect(dd.textContent).toContain("not the file object type the Incidents list shows");
+    const section = screen.getByRole("region", { name: "Run condition" });
+    expect(section.textContent).toContain("main input source");
+    expect(section.textContent).toContain("vendor_a");
+    expect(screen.getByText(/read 0 records/)).toBeTruthy();
+  });
+
+  it("leaves out a part of the source the registration left empty", async () => {
+    const source = { client: "client2", org: "", objectType: "claims" };
+    const { api } = await clientWith({
+      get_incident: {
+        body: {
+          ...disclosed,
+          incident: { ...detail, locus: "main_input_empty", mainInputSource: source, hypotheses: [] },
+        },
+      },
+    });
+    renderAt(api, `/incidents/${detail.incidentId}`);
+    const dd = (await screen.findByText("Main input source")).nextElementSibling!;
+    expect(dd.textContent!.startsWith("object type claims of client client2")).toBe(true);
+    expect(dd.textContent).not.toContain("org ,");
+  });
+
+  it("names no source where the server sends none", async () => {
+    const { api } = await clientWith({
+      get_incident: { body: { ...disclosed, incident: { ...detail, hypotheses: [] } } },
+    });
+    renderAt(api, `/incidents/${detail.incidentId}`);
+    await screen.findByText("What the record evidences", { exact: false });
+    expect(screen.queryByText("Main input source")).toBeNull();
   });
 });

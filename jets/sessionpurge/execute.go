@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/artisoft-io/jetstore/jets/inputregistry"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -52,10 +53,19 @@ type Report struct {
 	// pipeline_execution_status rows archived. Domain tables are keyed by their
 	// input_registry.table_name, the fixed tables by their qualified name.
 	Rows map[string]int64
+	// PurgedDeliveries is the first registrations of files the deleted
+	// sessions held, recorded in jetsapi.purged_delivery (purged_delivery.go).
+	PurgedDeliveries int64
+	// Marked is the rows marked deleted rather than deleted, per table, keyed
+	// as Rows is: jetsapi.input_registry's, whose deleted_at a deletion sets
+	// (see fixedTables). On a database without that column the registrations
+	// are deleted and counted in Rows instead.
+	Marked map[string]int64
 }
 
 func newReport() Report {
-	return Report{ByReason: map[Reason]int{}, Rows: map[string]int64{}, FailedErrors: map[string]string{}}
+	return Report{ByReason: map[Reason]int{}, Rows: map[string]int64{}, Marked: map[string]int64{},
+		FailedErrors: map[string]string{}}
 }
 
 // ArchiveTable is the key in Report.Rows for the status rows archived.
@@ -66,6 +76,10 @@ const ArchiveTable = "jetsapi.pipeline_execution_status_archive"
 // of all, after the coordinator tables and the archive move. Each is guarded as a
 // domain table is, so a database not yet migrated skips the tables it lacks.
 var fixedTables = []fixedTable{
+	// Marked, not deleted, where the table has deleted_at (registryTable): a
+	// run that read the session still resolves its input's registration, and a
+	// file registered again is still known to have arrived before. The marked
+	// rows are kept; nothing deletes them but a reset of the domain tables.
 	{"input_registry", "session_id"},
 	{"input_loader_status", "session_id"},
 	{"process_errors", "session_id"},
@@ -115,6 +129,7 @@ var statusColumns = []string{
 	"session_id", "source_period_key", "status", "failure_details", "user_email", "start_time", "last_update",
 	"failure_class", "failure_source", "workspace_name", "workspace_version",
 	"main_input_records_count", "input_span_days", "input_core_span_days", "dropped_records_count",
+	"skipped_steps",
 }
 
 var archiveStmt = func() string {
@@ -129,15 +144,40 @@ type table struct {
 	ident  string // quoted, for the statement and for to_regclass
 	column string // the column holding the session id, unquoted
 	domain bool   // a table named in input_registry.table_name, not a fixed one
+	// mark: the session's rows are marked deleted (deleted_at set) rather than
+	// deleted. Only jetsapi.input_registry, and only where it has the column.
+	mark bool
 }
 
-// resolveTables returns the tables to delete from: every table_name registered in
-// input_registry, then the fixed tables, each kept only if it resolves to a table
-// with its session column (session_id for a domain table). A name that does not
-// is logged and skipped.
+// registryTable is the key in Report.Rows and Report.Marked of
+// jetsapi.input_registry.
+const registryTable = "jetsapi.input_registry"
+
+// markStmt marks a session's live registrations deleted. A row already marked
+// keeps its first deleted_at.
+const markStmt = `UPDATE jetsapi.input_registry SET deleted_at = now() WHERE session_id = $1 AND deleted_at IS NULL`
+
+// resolveTables returns the tables to delete from: every table_name of a live
+// registration (jetsapi.input_registry_live, inputregistry.LiveRelation), then
+// the fixed tables, each kept only if it resolves to a table with its session
+// column (session_id for a domain table). A name that does not is logged and
+// skipped. input_registry is marked rather than deleted from where it has
+// deleted_at (inputregistry.HasDeletedAt).
+//
+// A table whose registrations are all marked is not resolved, as a table whose
+// registrations were all deleted was not: a session's rows are in the tables it
+// is registered in, and its registrations are live until it is deleted.
 func resolveTables(ctx context.Context, db Querier) ([]table, error) {
+	mark, err := inputregistry.HasDeletedAt(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	live, err := inputregistry.LiveRelation(ctx, db)
+	if err != nil {
+		return nil, err
+	}
 	var candidates []table
-	rows, err := db.Query(ctx, `SELECT DISTINCT table_name FROM jetsapi.input_registry ORDER BY table_name`)
+	rows, err := db.Query(ctx, `SELECT DISTINCT table_name FROM `+live+` ORDER BY table_name`)
 	if err != nil {
 		return nil, fmt.Errorf("while reading the domain tables from input_registry: %w", err)
 	}
@@ -157,8 +197,9 @@ func resolveTables(ctx context.Context, db Querier) ([]table, error) {
 		return nil, err
 	}
 	for _, f := range fixedTables {
-		candidates = append(candidates, table{name: "jetsapi." + f.name,
-			ident: pgx.Identifier{"jetsapi", f.name}.Sanitize(), column: f.column})
+		name := "jetsapi." + f.name
+		candidates = append(candidates, table{name: name,
+			ident: pgx.Identifier{"jetsapi", f.name}.Sanitize(), column: f.column, mark: mark && name == registryTable})
 	}
 
 	idents, columns := make([]string, len(candidates)), make([]string, len(candidates))
@@ -250,9 +291,10 @@ func ExecuteRequests(ctx context.Context, db *pgxpool.Pool, reqs []Request, opts
 // The price is that a dry run holds the row locks it takes until it ends. They are
 // the locks a real run would take one session at a time, and they touch only rows
 // of the sessions it deletes: their rows in every table, and, by the coordinator
-// rule in deleteRows, the map row of a request whose items are all theirs, never
-// one that still has a live session. A pipeline start inserts new rows and touches
-// none of them, so a start never waits on a dry run.
+// rule in deleteRows, the map and lock rows of a request of which nothing is left
+// once they are gone, never one that still has a live session or a running run. A
+// pipeline start inserts new rows and touches none of them, so a start never waits
+// on a dry run.
 //
 // A dry run takes no session lock (LockSession) and no coordinator map-row lock,
 // both of which a real run takes. It writes nothing, so it has nothing to order
@@ -325,6 +367,10 @@ func run(ctx context.Context, db *pgxpool.Pool, reqs []Request, opts Options, cl
 			for name, n := range res.rows {
 				report.Rows[name] += n
 			}
+			for name, n := range res.marked {
+				report.Marked[name] += n
+			}
+			report.PurgedDeliveries += res.purgedDeliveries
 		}
 	}
 	if opts.DryRun && opts.AfterDryRun != nil {
@@ -336,8 +382,9 @@ func run(ctx context.Context, db *pgxpool.Pool, reqs []Request, opts Options, cl
 }
 
 type result struct {
-	held, refused bool
-	rows          map[string]int64
+	held, refused    bool
+	rows, marked     map[string]int64
+	purgedDeliveries int64
 }
 
 // errDryRunBroken: the dry run's transaction cannot go on, so the run stops.
@@ -440,51 +487,83 @@ func deleteRows(ctx context.Context, tx pgx.Tx, r *Request, tables []table, clai
 		return nil
 	}
 
+	// Before input_registry's rows of the session are marked or deleted: the
+	// files it first registered, so a later registration of one stays
+	// re-processing.
+	if res.purgedDeliveries, err = recordPurgedDeliveries(ctx, tx, r); err != nil {
+		return res, err
+	}
+	// Before they are marked or deleted: the coordinator requests the session's
+	// registrations name, whose map and lock may go with them (below).
+	registered, err := registeredRequests(ctx, tx, r.SessionID)
+	if err != nil {
+		return res, err
+	}
+	res.marked = map[string]int64{}
 	for _, t := range tables {
+		if t.mark {
+			tag, err := tx.Exec(ctx, markStmt, r.SessionID)
+			if err != nil {
+				return res, fmt.Errorf("on %s: %w", t.name, err)
+			}
+			res.marked[t.name] += tag.RowsAffected()
+			continue
+		}
 		if err = exec(t.name, "DELETE FROM "+t.ident+" WHERE "+pgx.Identifier{t.column}.Sanitize()+" = $1",
 			r.SessionID); err != nil {
 			return res, err
 		}
 	}
 	// The coordinator tables. The session's lock and item rows go; a request's map
-	// row goes only when the last of its items has gone, so a request shared with
-	// a live session keeps its map row, and one whose sessions are all deleted loses
-	// it with the last of them.
+	// row, and a lock row no session holds, go only once the request is finished
+	// and nothing of it is left (finishedRequestsStmt), so a request shared with a
+	// live session, or with a run still running, keeps its map row, and one whose
+	// sessions are all deleted loses it with the last of them.
+	requests, err := touchedRequests(ctx, tx, r.SessionID, registered)
+	if err != nil {
+		return res, err
+	}
+	// The map and lock rows of the requests the session touches are locked before
+	// its rows go, in request order, so that two executors deleting the last two
+	// sessions of one request take them one after the other: the second waits here,
+	// and its NOT EXISTS below, a new statement, sees the first one's rows gone.
+	// Without the lock each saw the other's item, or registration, still there and
+	// both kept the map row. Not in a dry run (claim false), which commits nothing
+	// for another to miss.
+	if claim && len(requests) > 0 {
+		for _, stmt := range []string{
+			`SELECT request_id FROM jetsapi.pipeline_coordinator_map WHERE request_id = ANY($1::text[])
+				ORDER BY request_id FOR UPDATE`,
+			`SELECT request_id FROM jetsapi.pipeline_coordinator_lock WHERE request_id = ANY($1::text[])
+				ORDER BY request_id FOR UPDATE`,
+		} {
+			if _, err = tx.Exec(ctx, stmt, requests); err != nil {
+				return res, fmt.Errorf("while locking the coordinator rows: %w", err)
+			}
+		}
+	}
 	if err = exec("jetsapi.pipeline_coordinator_lock",
 		`DELETE FROM jetsapi.pipeline_coordinator_lock WHERE session_id = $1`, r.SessionID); err != nil {
 		return res, err
 	}
-	// The map rows of the session's requests are locked before its items go, in
-	// request order, so that two executors deleting the last two sessions of one
-	// request take them one after the other: the second waits here, and its
-	// NOT EXISTS below, a new statement, sees the first one's items gone. Without
-	// the lock each saw the other's item still there and both kept the map row.
-	// Not in a dry run (claim false), which commits nothing for another to miss.
-	if claim {
-		if _, err = tx.Exec(ctx, `SELECT m.request_id FROM jetsapi.pipeline_coordinator_map m
-			WHERE m.request_id IN (SELECT i.request_id FROM jetsapi.pipeline_coordinator_map_items i WHERE i.session_id = $1)
-			ORDER BY m.request_id FOR UPDATE OF m`, r.SessionID); err != nil {
-			return res, fmt.Errorf("while locking the coordinator map rows: %w", err)
-		}
+	// The map row no longer goes with the request's last item, as it did until
+	// release 4.1.26: a run of the map still running needs it (coordinator.go).
+	if err = exec("jetsapi.pipeline_coordinator_map_items",
+		`DELETE FROM jetsapi.pipeline_coordinator_map_items WHERE session_id = $1`, r.SessionID); err != nil {
+		return res, err
 	}
-	rows, err := tx.Query(ctx, `DELETE FROM jetsapi.pipeline_coordinator_map_items WHERE session_id = $1
-		RETURNING request_id`, r.SessionID)
-	if err != nil {
-		return res, fmt.Errorf("on jetsapi.pipeline_coordinator_map_items: %w", err)
-	}
-	requests, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return res, fmt.Errorf("on jetsapi.pipeline_coordinator_map_items: %w", err)
-	}
-	res.rows["jetsapi.pipeline_coordinator_map_items"] += int64(len(requests))
 	res.rows["jetsapi.pipeline_coordinator_map"] += 0 // reported, as every table is, when nothing goes
 	if len(requests) > 0 {
-		if err = exec("jetsapi.pipeline_coordinator_map", `DELETE FROM jetsapi.pipeline_coordinator_map m
-			WHERE m.request_id = ANY($1::text[])
-				AND NOT EXISTS (SELECT 1 FROM jetsapi.pipeline_coordinator_map_items i WHERE i.request_id = m.request_id)`,
-			requests); err != nil {
+		stmt, err := finishedRequestsStmt(ctx, tx)
+		if err != nil {
 			return res, err
 		}
+		var locks, maps int64
+		if err = tx.QueryRow(ctx, stmt, requests).Scan(&locks, &maps); err != nil {
+			return res, fmt.Errorf("while deleting the finished coordinator requests: %w", err)
+		}
+		res.rows["jetsapi.pipeline_coordinator_lock"] += locks
+		res.rows["jetsapi.pipeline_coordinator_map"] += maps
 	}
 	// The session's runs move to the archive with their key.
 	if err = exec(ArchiveTable, archiveStmt, r.SessionID, string(r.Reason)); err != nil {

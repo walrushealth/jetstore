@@ -44,9 +44,10 @@ import (
 // two files are separate, and corrected because *no write path* now reads as a
 // claim about the package rather than about the file.
 
-// The twelve loci, mirroring `IncidentLocus` in model.py and the
+// The thirteen loci, mirroring `IncidentLocus` in model.py and the
 // CHECK the DDL generates from it: nine positions in a run's execution record,
-// then two in a feed's deliveries, then a job's failure. Named constants for the same reason the
+// then two in a feed's deliveries, then a job's failure, then a run whose main
+// input held no records. Named constants for the same reason the
 // approval states are: a vocabulary written as string literals is a typo away
 // from a filter that silently matches nothing.
 const (
@@ -62,13 +63,15 @@ const (
 	LocusDeliveryOverdue                = "delivery_overdue"
 	LocusDeliveryDepartsProfile         = "delivery_departs_profile"
 	LocusJobFailed                      = "job_failed"
+	LocusMainInputEmpty                 = "main_input_empty"
 )
 
 // IncidentLoci is the vocabulary in its defined order, which is the order the
 // table is written in and roughly the order in which a run fails. The two
 // delivery loci come after the run loci because the vocabulary is appended to
 // and never renumbered, not because a delivery fails after a run: it precedes
-// one. The job locus is last for the same reason. It is sent to
+// one. The job locus comes after them for the same reason, and the empty main
+// input, a run position, after it. It is sent to
 // the screen rather than repeated there, on the same argument the transition set
 // is: the client's copy of a vocabulary is the copy that cannot be enforced.
 var IncidentLoci = []string{
@@ -78,6 +81,7 @@ var IncidentLoci = []string{
 	LocusWrittenNotArrived,
 	LocusDeliveryOverdue, LocusDeliveryDepartsProfile,
 	LocusJobFailed,
+	LocusMainInputEmpty,
 }
 
 // IncidentStatuses is `IncidentStatus`'s eleven values. **Three of them are
@@ -146,7 +150,7 @@ func inVocabulary(vocab []string, v string) bool {
 //
 // **`Statement` is the only property in the whole domain model carrying
 // `data_classification = "PHI"`** (`statement`,
-// `tools/jets_agentic/jets_agentic/model.py:661`), and the marker reaches the
+// `tools/jets_agentic/jets_agentic/model.py`), and the marker reaches the
 // workspace as a rule-visible triple.
 //
 // **~~Nothing in Go or in the browser reads that marker.~~ It was given a
@@ -229,7 +233,7 @@ type Hypothesis struct {
 	// 20 of 29 on its model arm. Without the column such a row is
 	// indistinguishable from a sound one once written.
 	Locus string
-	// Basis is the `basis` column: criterion 45's last clause, persisted.
+	// Basis is the `basis` column: why the hypothesis ranks where it does, persisted.
 	Basis HypothesisBasis
 }
 
@@ -266,9 +270,13 @@ type IncidentSummary struct {
 	Confounders     []string
 	ModelVersion    string
 	HypothesisCount int
-	// Client and ObjectType are the registration of the incident's session,
-	// "" when nothing registered it or the registration has been purged.
-	// Only the paged list reads them (ListIncidentPage); see listing.go.
+	// Client is the client the incident's session is registered to, "" when
+	// nothing registered it or the registration has been purged. ObjectType is
+	// the object type of the session's file, file_key_staging.object_type by
+	// file key (a run's main input file, a delivery's file), and not the
+	// registry's object_type column, which holds the domain key; "" when the
+	// input is not a staged file. Only the paged list reads them
+	// (ListIncidentPage); see listing.go.
 	Client     string
 	ObjectType string
 }
@@ -294,7 +302,7 @@ func (e *ErrNoIncident) Error() string { return fmt.Sprintf("no incident %s", e.
 // ErrTablesNotDeployed is returned when the query names a table that does not
 // exist — Postgres 42P01.
 //
-// **This is the precondition criterion 34 carried and its text did not say.**
+// **This is a precondition of the anomaly detectors that is easy to miss.**
 // `jetsapi.incident` and `jetsapi.hypothesis` reach a database only through
 // `audit.InstallSchema`, which runs on `update_db -migrateDb`,
 // so on any deployment that has not been migrated since they were added these tables are

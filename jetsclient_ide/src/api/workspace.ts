@@ -53,6 +53,15 @@ export interface WorkspaceNode {
    * refuses a save of one too, so this is what keeps the editor from offering it.
    */
   read_only?: boolean;
+  /**
+   * Set on a file JetStore installs into every workspace, absent otherwise
+   * (`wsfile.markInstalledAssets`, 2026-11-27). Such a file is editable: a save
+   * is a local override. `installed_note` says what the install does to it and
+   * what a save becomes, and the IDE shows it in the tree and when the file
+   * opens. The server writes the note, so the wording has one home.
+   */
+  installed?: boolean;
+  installed_note?: string;
   route_path: string;
   route_params: Record<string, string> | null;
   children: WorkspaceNode[] | null;
@@ -71,7 +80,7 @@ export interface WorkspaceSummary {
  * open in the IDE. That is the wrong question for a flow: a flow's documents live
  * in the deployment's active workspace, which is the `WORKSPACE` environment
  * variable and is answered by the `get_workspace_uri` action
- * (`jets/apiserver/api_tables.go:183`).
+ * (`DoDataTableAction`, `jets/apiserver/api_tables.go`).
  *
  * `fileKeyLabelRe` comes back in the same response and is the pattern the
  * `fileKeyLabel` cell filter uses (`actions/registry.ts`). The Flutter app reads
@@ -179,7 +188,7 @@ export class WorkspaceApi {
    * *editor* opens a file; it is not how a runner resolves one.
    *
    * The server url-unescapes what it receives (`GetWorkspaceFileContent`,
-   * `jets/datatable/workspace_data_table_action.go:907`), so the path is escaped
+   * `jets/datatable/workspace_data_table_action.go`), so the path is escaped
    * on the way out — see `queryEscape`.
    */
   async readWorkspaceFile(workspaceName: string, path: string): Promise<WorkspaceFile> {

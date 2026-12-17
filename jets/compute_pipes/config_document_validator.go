@@ -31,11 +31,17 @@ import (
 //     channel, latest_session_only off a staged file_key read, the retired Go
 //     rule engine, a distinct operator with no distinct_on (2026-11-27), a
 //     merge channel on a step that may be the sharding step or under a
-//     splitter, a splitter reading grouped rows (2026-11-29), a compression
+//     splitter, a splitter reading grouped rows (2026-11-29), a merge channel
+//     the node cannot read: not csv, or reading a stage the pipeline writes
+//     as parquet (2026-12-13, validateMergeChannelFormats), input_columns
+//     off the main input channel, or naming a column twice or an empty one
+//     (2026-12-13, validateInputColumns), a compression
 //     a channel or schema provider cannot be read or written in (2026-12-03,
 //     validateCompressions), a jets:source_position column asked of a main
 //     input format or encoding that cannot give it (2026-12-03,
-//     validateSourcePosition), and
+//     validateSourcePosition), a filter whose when compares with a literal
+//     that does not parse, such as an unquoted word (2026-12-10,
+//     validateFilterWhenLiterals), and
 //     an output table column whose rdf_type is outside schema.PgTypeNames. Each reads the document and nothing else: not the
 //     env, not a step's when, not the schema event. Both start paths call
 //     ValidatePipeSpecConfig before a step runs and neither succeeds without
@@ -197,9 +203,13 @@ var configDocumentChecks = []struct {
 	{"cpipes_config_go_engine", validateNoGoEngine},
 	{"cpipes_config_distinct_on", validateDistinctOn},
 	{"cpipes_config_merge_channel", validateMergeChannelPlacement},
+	{"cpipes_config_merge_channel_format", validateMergeChannelFormats},
+	{"cpipes_config_input_columns", validateInputColumns},
 	{"cpipes_config_splitter_input", validateSplitterInputs},
 	{"cpipes_config_compression", validateCompressions},
 	{"cpipes_config_source_position", validateSourcePosition},
+	{"cpipes_config_sqlite_lookup", validateSqliteLookups},
+	{"cpipes_config_filter_when", validateFilterWhenLiterals},
 }
 
 // validateConditionalStepsHavePipes is ValidatePipeSpecConfig's first check.

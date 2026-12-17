@@ -40,7 +40,15 @@
  * nothing.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ComponentType,
+} from "react";
 import { createPortal } from "react-dom";
 import { Link, NavLink, Outlet, useLocation, useMatch, useResolvedPath } from "react-router-dom";
 
@@ -56,6 +64,7 @@ import { RouteFavicon } from "./favicon";
 import { openHelp } from "./helpTopics";
 import { NavEntryProvider, type NavEntrySlot } from "./navEntry";
 import { NotificationsProvider, useBannerSlot, useNotifications } from "./notifications";
+import { PipelineHoldIndicator } from "./pipelineHold";
 import { PromptsProvider } from "./prompts";
 import {
   CLIENT_LIST_QUERY,
@@ -112,8 +121,22 @@ const isClientFilter = (e: NavEntry): e is ClientFilterSlot =>
  * every other gated control are (`capabilities.tsx`). Added 2026-11-07 for *User
  * Administration*, the first entry that is not open to every signed-in user.
  */
-export interface FlowMenuItem {
+export type FlowMenuItem = FlowMenuLink | FlowMenuDialog;
+
+export interface FlowMenuLink {
   to: string;
+  label: string;
+  capability?: string;
+}
+
+/**
+ * An entry that opens a dialog over the current screen rather than leaving it:
+ * *Global Configuration*, the workspace's, since 2026-12-10. The shell renders
+ * `dialog` while it is open and passes the api and the way to close it, so the
+ * shell names no screen.
+ */
+export interface FlowMenuDialog {
+  dialog: ComponentType<{ api: ApiClient; onClose(): void }>;
   label: string;
   capability?: string;
 }
@@ -309,8 +332,10 @@ function ClientPicker({ api }: { api: ApiClient }) {
  * come with it, and what it does not come with is 12 lines below rather than the
  * 60 a from-scratch menu would need.
  */
-function FlowMenu({ items }: { items: FlowMenuItem[] }) {
+function FlowMenu({ api, items }: { api: ApiClient; items: FlowMenuItem[] }) {
   const ref = useRef<HTMLDetailsElement>(null);
+  /** The dialog entry whose dialog is open, if any. */
+  const [open, setOpen] = useState<FlowMenuDialog | null>(null);
 
   /**
    * The two dismissals the element does not supply.
@@ -358,22 +383,30 @@ function FlowMenu({ items }: { items: FlowMenuItem[] }) {
    */
   const location = useLocation();
   const here = `${location.pathname}${location.search}`;
+  const Dialog = open?.dialog;
   return (
-    <details className="flowmenu" ref={ref}>
-      <summary className="brand" aria-label="Open a configuration flow">
-        JetStore <strong>Workspace</strong>
-      </summary>
-      <nav className="flowmenu-items" aria-label="Configuration flows">
-        {items.map((item) => (
-          <FlowMenuEntry
-            key={item.to}
-            item={item}
-            here={here}
-            onNavigate={() => ref.current?.removeAttribute("open")}
-          />
-        ))}
-      </nav>
-    </details>
+    <>
+      <details className="flowmenu" ref={ref}>
+        <summary className="brand" aria-label="Open a configuration flow">
+          JetStore <strong>Workspace</strong>
+        </summary>
+        <nav className="flowmenu-items" aria-label="Configuration flows">
+          {items.map((item) => (
+            <FlowMenuEntry
+              key={item.label}
+              item={item}
+              here={here}
+              onNavigate={() => ref.current?.removeAttribute("open")}
+              onOpenDialog={(entry) => {
+                ref.current?.removeAttribute("open");
+                setOpen(entry);
+              }}
+            />
+          ))}
+        </nav>
+      </details>
+      {Dialog !== undefined && <Dialog api={api} onClose={() => setOpen(null)} />}
+    </>
   );
 }
 
@@ -383,7 +416,17 @@ function FlowMenu({ items }: { items: FlowMenuItem[] }) {
  * the shell provides, so the admin, whom `can` passes for every capability, sees
  * every entry enabled, as the server passes it for every capability.
  */
-function FlowMenuEntry({ item, here, onNavigate }: { item: FlowMenuItem; here: string; onNavigate: () => void }) {
+function FlowMenuEntry({
+  item,
+  here,
+  onNavigate,
+  onOpenDialog,
+}: {
+  item: FlowMenuItem;
+  here: string;
+  onNavigate: () => void;
+  onOpenDialog: (item: FlowMenuDialog) => void;
+}) {
   const permission = useCan(item.capability);
   if (!permission.allowed) {
     return (
@@ -394,6 +437,13 @@ function FlowMenuEntry({ item, here, onNavigate }: { item: FlowMenuItem; here: s
       >
         {item.label}
       </span>
+    );
+  }
+  if ("dialog" in item) {
+    return (
+      <button type="button" className="flowmenu-item" onClick={() => onOpenDialog(item)}>
+        {item.label}
+      </button>
     );
   }
   return (
@@ -523,12 +573,17 @@ function ShellChrome({ api, nav, flowMenu }: AppShellProps) {
     <div className="app">
       <header className="topbar">
         {flowMenu && flowMenu.length > 0 ? (
-          <FlowMenu items={flowMenu} />
+          <FlowMenu api={api} items={flowMenu} />
         ) : (
           <span className="brand">
             JetStore <strong>Workspace</strong>
           </span>
         )}
+
+        {/* Whether pipelines start: green, amber while held, and absent on a
+            deployment with no hold. Left of *Home*, the first entry of the row.
+            See `pipelineHold.tsx`. */}
+        <PipelineHoldIndicator api={api} />
 
         {/* The client filter is inside the row now, at the position the report gives
             it, rather than after the row. See `ClientFilterSlot`. */}

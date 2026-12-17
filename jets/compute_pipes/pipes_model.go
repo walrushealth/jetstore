@@ -223,10 +223,10 @@ type Metric struct {
 }
 
 type LookupSpec struct {
-	Comment string `json:"comment,omitempty"` // free text for the reader; ignored by JetStore
-	// type range: sql_lookup, s3_csv_lookup
+	Comment      string            `json:"comment,omitempty"` // free text for the reader; ignored by JetStore
+	Table        string            `json:"table,omitempty"`   // for sqlite_lookup: the reference table it reads
 	Key          string            `json:"key"`
-	Type         string            `json:"type"`
+	Type         string            `json:"type"`                // range: sql_lookup, s3_csv_lookup, sqlite_lookup
 	Query        string            `json:"query,omitempty"`     // for sql_lookup
 	CsvSource    *CsvSourceSpec    `json:"csv_source,omitzero"` //for s3_csv_lookup
 	Columns      []TableColumnSpec `json:"columns,omitempty"`
@@ -334,8 +334,8 @@ type SchemaProviderSpec struct {
 	// Compression: none, snappy (parquet is always snappy).
 	// DetectEncoding: Detect file encoding (limited) for text file format.
 	// DetectCrAsEol: Detect if \r is used as eol (format: csv,headerless_csv).
-	// DiscardFileHeaders: when true, discard the headers from the input file (typically for csv format),
-	// this will force to use Headers or Columns from the configuration, or from the schema provider if Headers and Columns are not provided.
+	// DiscardFileHeaders: no reader reads it; whenever the main input's columns are declared, the declared names
+	// stand and the file's header is skipped, with or without it. Kept so that documents that set it decode.
 	// EolByte: Byte to use as eol (format: csv,headerless_csv).
 	// FailOnEmptyColumnName: when true, fail if a column name is empty (format: csv,headerless_csv) - this is to prevent using a data row as headers.
 	// MultiColumnsInput: Indicate that input file must have multiple columns,
@@ -747,7 +747,7 @@ const (
 // is configured.
 type MapRecordSpec struct {
 	Comment              string               `json:"comment,omitempty"` // free text for the reader; ignored by JetStore
-	FileMappingTableName string               `json:"file_mapping_table_name"`
+	FileMappingTableName string               `json:"file_mapping_table_name,omitempty"`
 	ErrorChannel         *OutputChannelConfig `json:"error_channel,omitzero"`
 	OnError              string               `json:"on_error,omitempty"`
 	MaxErrorCount        int                  `json:"max_error_count,omitzero"`
@@ -852,7 +852,7 @@ type InputChannelConfig struct {
 	// Compression: none, snappy (parquet: always snappy)
 	// DetectEncoding: Detect file encoding (limited) for text file format
 	// DetectCrAsEol: Detect if \r is used as eol (format: csv,headerless_csv)
-	// DiscardFileHeaders: when true, discard the headers from the input file (typically for csv format).
+	// DiscardFileHeaders: no reader reads it; declared columns stand with or without it (see SchemaProviderSpec).
 	// EolByte: Byte to use as eol (format: csv,headerless_csv)
 	// MultiColumnsInput: Indicate that input file must have multiple columns,
 	// this is used to detect if the wrong delimiter is used (csv,headerless_csv)
@@ -889,9 +889,9 @@ type InputChannelConfig struct {
 	MergeChannels        []InputChannelConfig `json:"merge_channels,omitempty"`
 	NbrNodesAny          any                  `json:"nbr_nodes,omitzero"`
 	NbrRowsAny           any                  `json:"nbr_rows,omitzero"`
+	InputColumns         []string             `json:"input_columns,omitempty"` // Type input: see input_columns.go
 	schemaProviderConfig *SchemaProviderSpec
 }
-
 type OutputChannelConfig struct {
 	Comment string `json:"comment,omitempty"` // free text for the reader; ignored by JetStore
 	// Type range: memory (default), stage, output, sql

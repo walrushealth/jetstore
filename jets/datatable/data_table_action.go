@@ -1453,6 +1453,14 @@ func (ctx *DataTableContext) InsertRows(dataTableAction *DataTableAction, token 
 				return
 			}
 
+		case globalConfigStatements[dataTableAction.FromClauses[0].Table]:
+			// A global configuration is refused here, with the reason, rather
+			// than stored and then stopping every run it reaches (global_config.go).
+			if err = normaliseGlobalConfig(dataTableAction.Data[irow]); err != nil {
+				httpStatus = http.StatusBadRequest
+				return
+			}
+
 		case strings.HasSuffix(dataTableAction.FromClauses[0].Table, "user_git_profile"):
 			gitToken := dataTableAction.Data[irow]["git_token"]
 			if gitToken != nil && gitToken != "" {
@@ -1483,6 +1491,9 @@ func (ctx *DataTableContext) InsertRows(dataTableAction *DataTableAction, token 
 				if strings.Contains(err.Error(), "duplicate key value") {
 					httpStatus = http.StatusConflict
 					err = errors.New("duplicate key value")
+					return
+				} else if refusal := checkViolation(dataTableAction.FromClauses[0].Table, err); refusal != nil {
+					httpStatus, err = http.StatusBadRequest, refusal
 					return
 				} else {
 					httpStatus = http.StatusInternalServerError
